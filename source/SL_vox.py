@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 SL_vox.py
-言語聴覚評価ツール（SL_tool）7課題統合スクリプト
+言語聴覚評価ツール（SL_vox）7課題統合スクリプト
 収録課題順:
   1. Naming（呼称課題）
   2. ActionDescription（動作説明課題）
@@ -174,18 +174,18 @@ def get_app_dir():
 
 
 APP_DIR = get_app_dir()
-# 親フォルダが SL_tool 構成かどうかに応じて柔軟にルートを決定
+# 親フォルダが SL_vox 構成かどうかに応じて柔軟にルートを決定
 _PARENT_DIR = os.path.dirname(APP_DIR)
 if os.path.isdir(os.path.join(APP_DIR, "stimuli")):
-    SL_TOOL_DIR = APP_DIR
+    SL_VOX_DIR = APP_DIR
 else:
-    SL_TOOL_DIR = _PARENT_DIR
+    SL_VOX_DIR = _PARENT_DIR
 
-RESULTS_DIR = os.path.join(SL_TOOL_DIR, "results")
-MODEL_DIR = os.path.join(SL_TOOL_DIR, "whisper_model")
-STIMULI_ROOT_DIR = os.path.join(SL_TOOL_DIR, "stimuli")
+RESULTS_DIR = os.path.join(SL_VOX_DIR, "results")
+MODEL_DIR = os.path.join(SL_VOX_DIR, "whisper_model")
+STIMULI_ROOT_DIR = os.path.join(SL_VOX_DIR, "stimuli")
 
-os.environ["PATH"] = SL_TOOL_DIR + os.pathsep + os.environ.get("PATH", "")
+os.environ["PATH"] = SL_VOX_DIR + os.pathsep + os.environ.get("PATH", "")
 
 
 def transcribe_audio_with_whisper(whisper_model, audio_path, **kwargs):
@@ -298,7 +298,7 @@ def to_hiragana(text):
 
 def gui_input_participant_info(default_id="1", default_name=""):
     root = tk.Tk()
-    root.title("SL_tool - 被験者情報の入力")
+    root.title("SL_vox - 被験者情報の入力")
     root.configure(bg="lightblue")
     root.attributes("-topmost", True)
     root.attributes("-fullscreen", True)
@@ -403,7 +403,7 @@ def gui_input_participant_info(default_id="1", default_name=""):
 
 def gui_select_task(subject_id, subject_name):
     root = tk.Tk()
-    root.title("SL_tool - 課題選択メニュー")
+    root.title("SL_vox - 課題選択メニュー")
     root.configure(bg="lightblue")
     root.attributes("-topmost", True)
     root.attributes("-fullscreen", True)
@@ -416,7 +416,7 @@ def gui_select_task(subject_id, subject_name):
 
     tk.Label(
         root,
-        text="【SL_tool 言語課題メニュー】",
+        text="【SL_vox 言語課題メニュー】",
         font=("Meiryo", 34, "bold"),
         bg="lightblue",
         fg="black"
@@ -2556,21 +2556,27 @@ def run_description_task(subject_id, subject_name):
 
         sf.write(audio_file, np.concatenate(audio_buffer, axis=0), FS)
 
-        # 無音チェック＆文字起こし
+        # 無音チェック＆文字起こし（完全無音 1e-4 以下のみスキップし、微小音でも文字起こしを試行）
         data_chk, _ = sf.read(audio_file, dtype="float32")
-        if float(np.abs(data_chk).max()) < silence_threshold:
+        peak_amp = float(np.abs(data_chk).max()) if data_chk is not None and len(data_chk) > 0 else 0.0
+        if peak_amp <= 1e-4:
             trans = {"text": "", "utterances": []}
+            trans_status = f"無音スキップ（最大振幅 {peak_amp:.6f} <= 1e-4）"
         else:
+            if peak_amp < silence_threshold:
+                trans_status = f"閾値未満だが文字起こし実行（最大振幅 {peak_amp:.5f} < 閾値 {silence_threshold}）"
+            else:
+                trans_status = "正常"
             res = transcribe_audio_with_whisper(
                 whisper_model, audio_file, language="ja", task="transcribe",
                 temperature=[0.0, 0.2, 0.4], condition_on_previous_text=False,
                 no_speech_threshold=0.6, compression_ratio_threshold=2.0
             )
             utts = [s["text"].strip() for s in res.get("segments", []) if s.get("text", "").strip()]
-            ft = " ".join(utts).strip()
+            ft = " ".join(utts).strip() or res.get("text", "").strip()
             for ph in ["ご視聴ありがとうございました", "ご清聴ありがとうございました", "ありがとうございました", "ご視聴", "Thank you for watching", "Thanks for watching"]:
                 ft = ft.replace(ph, "")
-            trans = {"text": ft.strip(), "utterances": utts}
+            trans = {"text": ft.strip(), "utterances": utts if utts else ([ft.strip()] if ft.strip() else [])}
 
         info = sf.info(audio_file)
         rec_sec = round(info.frames / info.samplerate, 3) if info.samplerate > 0 else 0.0
@@ -2581,14 +2587,49 @@ def run_description_task(subject_id, subject_name):
             "image": image_filename,
             "audio": audio_file,
             "timed_out": timed_out[0],
+            "peak_amplitude": peak_amp,
+            "transcription_status": trans_status,
             "analysis": analysis
         }
         all_results.append(trial_res)
 
         with open(txt_file, "w", encoding="utf-8") as f:
-            f.write(f"被験者ID: {subject_id}\n被験者名: {subject_name}\n刺激ディレクトリ: {selected_subdir_name}\n")
-            f.write(f"試行番号: {trial_number}\n刺激画像: {image_filename}\n全文: {analysis['全文']}\n")
-            f.write(f"総単語数: {analysis['総単語数']}\n異なり単語数: {analysis['異なり単語数']}\nTTR: {analysis['TTR']}\n")
+            m_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            an = analysis
+            f.write("==================================================\n")
+            f.write("          情景画説明課題 分析結果\n")
+            f.write("==================================================\n\n")
+            f.write(f"被験者ID: {subject_id}\n")
+            f.write(f"被験者名: {subject_name}\n")
+            f.write(f"測定日時: {m_time}\n")
+            f.write(f"刺激ディレクトリ: {selected_subdir_name}\n")
+            f.write(f"Whisperモデル: {model_name}\n")
+            f.write(f"最大制限時間_s: {max_duration}\n")
+            f.write(f"無音判定閾値: {silence_threshold}\n")
+            f.write(f"録音最大振幅: {peak_amp:.6f}\n")
+            f.write(f"文字起こし状態: {trans_status}\n")
+            f.write(f"試行番号: {trial_number}\n")
+            f.write(f"刺激名: {stimulus_name}\n")
+            f.write(f"刺激画像: {image_filename}\n")
+            f.write(f"タイムアウト: {'はい' if timed_out[0] else 'いいえ'}\n\n")
+            f.write("■ 全文\n")
+            f.write(f"{an['全文']}\n\n")
+            f.write("■ 基本指標・発話指標\n")
+            f.write(f"総発話数: {an['総発話数']}\n")
+            f.write(f"総単語数: {an['総単語数']}\n")
+            f.write(f"異なり単語数: {an['異なり単語数']}\n")
+            f.write(f"平均発話長: {an['平均発話長']}\n")
+            f.write(f"TTR: {an['TTR']}\n")
+            f.write(f"Brunet: {an['Brunet']}\n")
+            f.write(f"録音時間_s: {an['録音時間_s']}\n")
+            f.write(f"録音時間_min: {an['録音時間_min']}\n")
+            f.write(f"発話速度_words_per_min: {an['発話速度_words_per_min']}\n")
+            f.write(f"発話速度_words_per_sec: {an['発話速度_words_per_sec']}\n\n")
+            f.write("■ 品詞別語数・割合\n")
+            for pos in pos_order:
+                cnt = an["品詞別語数"].get(pos, 0)
+                ratio = an["品詞別割合"].get(pos, 0.0)
+                f.write(f"  {pos}: {cnt} 語 ({ratio}%)\n")
 
     # 統合CSV保存
     total_csv = os.path.join(output_dir, f"{file_prefix}_total.csv")
@@ -3507,7 +3548,7 @@ def run_repetition_task(subject_id, subject_name):
                             if rec2_act.is_set():
                                 buf2.append(indata.copy())
                                 if sp2_t[0] is None and np.max(np.abs(indata)) > voice_threshold:
-                                    sp2_t[0] = time.perf_counter()
+                                    t2_sp[0] = time.perf_counter()
                         with sd.InputStream(samplerate=FS, channels=1, callback=cb2, blocksize=512, dtype="float32"):
                             while not stop2.is_set():
                                 time.sleep(0.005)
